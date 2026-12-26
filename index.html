@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>A letter and flowers for you</title>
+<style>
+  :root { color-scheme: dark; box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #07040a; font-family: ui-monospace, Menlo, Consolas, monospace; }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
+  #hint { position: fixed; left: 0; right: 0; top: 0; padding: calc(env(safe-area-inset-top, 0px) + 20px) 16px; text-align: center; color: #ffb3c1; pointer-events: none; }
+  #paper { position: fixed; inset: 0; display: none; place-items: center; padding: 20px; background: rgba(7,4,10,.85); }
+  #paper.open { display: grid; }
+  #letter { box-sizing: border-box; width: min(100%, 440px); max-height: 85%; overflow: auto; padding: 28px 24px; background: #12070f; border: 4px dotted #ff7f9c; color: #ffd9df; line-height: 1.8; text-align: left; font: inherit; cursor: pointer; }
+  #words { white-space: pre-wrap; }
+  #close { display: block; margin-top: 24px; text-align: center; color: #ffc46b; }
+</style>
+</head>
+<body>
+<canvas id="c" tabindex="0" aria-label="Bow and arrow aimed at a love letter"></canvas>
+<div id="hint">Drag to aim, let go to shoot the letter</div>
+<div id="paper"><button id="letter"><span id="words"></span><span id="close">tap to close</span></button></div>
+
+<script>
+// ✏️ WRITE YOUR LETTER HERE
+const MESSAGE = `Hi Dami,
+
+I really want you to know that I am really glad to get to know you like i genuinely enjoy talking to you sayang.
+I hope you will always be happy and surrounded by people who love you and care for you.
+I hope we can continue to get to know each other too.
+
+From ria ♥`;
+
+const c = document.getElementById('c'), g = c.getContext('2d');
+const hint = document.getElementById('hint'), paper = document.getElementById('paper');
+document.getElementById('words').textContent = MESSAGE;
+
+const CW = 5, CH = 7, TAU = Math.PI * 2;
+let W, H, cols, rows, cells, stars;
+let scene = 'aim', aim = -Math.PI / 2, pulling = false, arrow = null, born = 0, target = {x: 0, y: 0};
+
+function resize() {
+  const d = window.devicePixelRatio || 1;
+  W = c.clientWidth; H = c.clientHeight;
+  c.width = W * d; c.height = H * d; g.setTransform(d, 0, 0, d, 0, 0);
+  cols = Math.ceil(W / CW); rows = Math.ceil(H / CH);
+  stars = Array.from({length: 90}, () => [Math.random() * W, Math.random() * H, Math.random() * TAU]);
+}
+addEventListener('resize', resize); resize();
+
+// Every picture is drawn as tiny text characters; the nearest one in a cell wins
+function plot(x, y, z, color, ch) {
+  const i = Math.floor(x / CW), j = Math.floor(y / CH);
+  if (i < 0 || j < 0 || i >= cols || j >= rows) return;
+  const k = j * cols + i, old = cells.get(k);
+  if (!old || z > old[0]) cells.set(k, [z, color, ch]);
+}
+function line(x1, y1, x2, y2, color, ch, z = 5) {
+  const n = Math.ceil(Math.hypot(x2 - x1, y2 - y1) / 4) + 1;
+  for (let i = 0; i <= n; i++) plot(x1 + (x2 - x1) * i / n, y1 + (y2 - y1) * i / n, z, color, ch);
+}
+
+// ---------- the bouquet: lilies and tulips ----------
+const flower = [], heads = [];
+const add = (x, y, z, col, ch) => flower.push([x, y, z, col, ch]);
+const R = (a, b) => a + Math.random() * (b - a);
+
+// one pointed petal from its base (bx,by) to its tip (tx,ty)
+function petal(pts, bx, by, tx, ty, wide, layer, color, edge, rib) {
+  const dx = tx - bx, dy = ty - by, len = Math.hypot(dx, dy);
+  for (let t = 0; t <= 1; t += .025) {
+    const half = wide * Math.sin(Math.PI * Math.pow(t, .8));
+    for (let k = -1; k <= 1.001; k += .08) {
+      const u = bx + dx * t - dy / len * half * k, v = by + dy * t + dx / len * half * k;
+      const isEdge = Math.abs(k) > .84, isRib = Math.abs(k) < .06 && t < .75;
+      pts.push([u, v, layer + (isEdge ? .001 : 0), isEdge ? edge : isRib ? rib : color,
+                isEdge ? '@' : isRib ? '|' : '=']);
+    }
+  }
+}
+
+function tulip(x, y, z, size, hue, lum) {
+  const pts = [], col = l => `hsl(${hue} 85% ${l}%)`;
+  petal(pts, 0, -.8, -.7, .75, .38, .01, col(lum - 8), col(lum + 14), col(lum - 16));
+  petal(pts, 0, -.8, .7, .75, .38, .02, col(lum - 8), col(lum + 14), col(lum - 16));
+  petal(pts, 0, -.85, 0, .95, .48, .03, col(lum), col(lum + 22), col(lum - 14));
+  heads.push({x, y, z, size, pts});
+}
+
+function lily(x, y, z, size, color, edge, rib) {
+  const pts = [];
+  for (let i = 0; i < 6; i++) {
+    const a = Math.PI / 2 + i * TAU / 6, len = i % 2 ? .9 : 1.1;
+    petal(pts, 0, 0, Math.cos(a) * len, Math.sin(a) * len, i % 2 ? .2 : .26, i % 2 ? .01 : .02, color, edge, rib);
+  }
+  for (let i = 0; i < 5; i++) {          // stamens
+    const a = .5 + i * .52, ex = Math.cos(a) * .55, ey = Math.sin(a) * .55;
+    for (let t = 0; t < 1; t += .1) pts.push([ex * t, ey * t, .04, '#d9f08c', '·']);
+    for (const o of [-.04, 0, .04]) pts.push([ex + o, ey, .05, '#ff8a1e', '@']);
+  }
+  heads.push({x, y, z, size, pts});
+}
+
+tulip(-.28, 1.2, -.3, .27, 48, 58);
+tulip(.3, 1.22, -.25, .27, 355, 55);
+lily(-.56, .78, 0, .4, '#ffc2d4', '#fff0f5', '#e0447a');
+lily(.56, .8, 0, .4, '#ffb35c', '#ffe0b0', '#d9531e');
+lily(0, .68, .35, .48, '#f6f0ff', '#ffffff', '#ff7fb0');
+tulip(-.5, .3, .35, .27, 350, 57);
+tulip(.5, .3, .35, .27, 325, 66);
+tulip(0, .18, .55, .24, 40, 58);
+
+for (const h of heads)                   // stems
+  for (let t = 0; t < 1; t += .02) add(h.x * t, -.75 + (h.y - .15 + .75) * t, h.z * t, 'hsl(110 50% 38%)', '|');
+
+for (const [tx, ty] of [[-1.05, .7], [1.05, .65], [-.8, 1.2], [.82, 1.18]]) {
+  const pts = [];                        // long leaves behind the flowers
+  petal(pts, 0, 0, tx, ty, .13, 0, '#2f8f4e', '#6fd38a', '#bdf0a8');
+  for (const [u, v, , col, ch] of pts) add(u, v - .15, -.45, col, ch);
+}
+
+for (let i = 0; i < 7000; i++) {         // paper wrap
+  const t = Math.random(), a = R(0, TAU), r = .14 + .56 * t;
+  const fold = Math.sin(a * 9);
+  add(r * Math.cos(a), -.85 + .95 * t + (t > .97 ? fold * .04 : 0), r * Math.sin(a),
+      `hsl(38 60% ${68 + fold * 10}%)`, t > .97 ? '#' : '=');
+}
+for (let i = 0; i < 900; i++) {          // ribbon and stem ends
+  const t = Math.random(), a = R(0, TAU);
+  add(.18 * Math.cos(a), R(-.82, -.7), .18 * Math.sin(a), 'hsl(350 75% 52%)', '@');
+  add((i % 2 ? -1 : 1) * t * .28, -.78 - t * .42, .2, 'hsl(350 70% 55%)', '@');
+  add(R(-.11, .11), R(-1.3, -.85), R(-.08, .08), 'hsl(105 55% 45%)', '|');
+}
+
+function drawFlower(t) {
+  const s = Math.min(W * .41, H * .32), spin = Math.sin(t * .0007) * .45;  // gentle sway
+  const cos = Math.cos(spin), sin = Math.sin(spin);
+  const grow = -1.35 + (t - born) * .0012;          // grows from the bottom up
+  const put = (x, y, z, du, dv, dz, col, ch) => {
+    if (y + dv > grow) return;
+    const rx = x * cos + z * sin, rz = z * cos - x * sin;
+    plot(W / 2 + (rx + du) * s, H / 2 - (y + dv - .1) * s, rz + dz, col, ch);
+  };
+  for (const [x, y, z, col, ch] of flower) put(x, y, z, 0, 0, 0, col, ch);
+  for (const h of heads)
+    for (const [u, v, dz, col, ch] of h.pts) put(h.x, h.y, h.z, u * h.size, v * h.size, dz, col, ch);
+}
+
+// ---------- the envelope ----------
+function drawEnvelope() {
+  const w = Math.min(W * .42, 170), h = w * .64;
+  target = {x: W / 2, y: H * .24, w, h};
+  for (let v = -h / 2; v <= h / 2; v += CH) {
+    for (let u = -w / 2; u <= w / 2; u += CW) {
+      const flap = -h / 2 + (1 - Math.abs(u) / (w / 2)) * h * .58;
+      const edge = Math.abs(u) > w / 2 - 7 || Math.abs(v) > h / 2 - 8 || Math.abs(v - flap) < 6;
+      const hx = u / 18, hy = -(v - h * .08) / 18;
+      const heart = (hx*hx + hy*hy - 1) ** 3 - hx*hx * hy**3 < 0;
+      plot(target.x + u, target.y + v, heart ? 2 : 1,
+           heart ? '#ff3b5f' : edge ? '#ff9db1' : v < flap ? '#f4a7a0' : '#ffdca0',
+           heart ? '@' : edge ? '#' : '=');
+    }
+  }
+}
+
+// ---------- the bow and arrow ----------
+const bowPos = () => ({x: W / 2, y: H - Math.max(110, H * .16)});
+
+function drawArrow(x, y, a) {                        // x, y is the tip
+  const dx = Math.cos(a), dy = Math.sin(a), tx = x - dx * 80, ty = y - dy * 80;
+  line(tx, ty, x, y, '#ffe3a3', '=', 7);
+  for (const side of [-1, 1]) {
+    const head = a + Math.PI + side * .5;
+    line(x, y, x + Math.cos(head) * 18, y + Math.sin(head) * 18, '#ff3b5f', '@', 8);
+    for (let k = 0; k < 18; k += 6)
+      line(tx + dx * k, ty + dy * k, tx + dx * (k - 10) - dy * side * 10, ty + dy * (k - 10) + dx * side * 10, '#ff9db1', '*', 8);
+  }
+}
+
+function drawBow() {
+  const p = bowPos(), r = 70, spread = 1.15, pull = pulling ? 30 : 0;
+  const pt = (a, d = r) => [p.x + Math.cos(a) * d, p.y + Math.sin(a) * d];
+  for (let a = -spread; a <= spread; a += .03) {
+    for (const d of [r, r - 6]) plot(...pt(aim + a, d), 6, '#ffb347', '%');
+  }
+  const nock = [p.x - Math.cos(aim) * pull, p.y - Math.sin(aim) * pull];
+  line(...pt(aim - spread), ...nock, '#f3e9ff', ':');
+  line(...pt(aim + spread), ...nock, '#f3e9ff', ':');
+  if (!arrow) {
+    drawArrow(nock[0] + Math.cos(aim) * 80, nock[1] + Math.sin(aim) * 80, aim);
+    if (pulling) for (let d = 100; d < 260; d += 24) plot(...pt(aim, d), 3, '#ff9db1', '•');
+  }
+}
+
+// ---------- controls ----------
+function point(e) {
+  const p = bowPos();
+  const a = Math.atan2(e.clientY - p.y, e.clientX - p.x);
+  if (a < -.15 && a > -Math.PI + .15) aim = a;       // only aim upward
+}
+function shoot() {
+  if (scene !== 'aim' || arrow) return;
+  const p = bowPos();
+  arrow = {x: p.x + Math.cos(aim) * 50, y: p.y + Math.sin(aim) * 50, a: aim};
+}
+c.onpointerdown = e => { if (scene === 'aim' && !arrow) { pulling = true; c.setPointerCapture(e.pointerId); point(e); } };
+c.onpointermove = e => { if (scene === 'aim' && (pulling || e.pointerType === 'mouse')) point(e); };
+c.onpointerup = () => { if (pulling) { pulling = false; shoot(); } };
+c.onpointercancel = () => pulling = false;
+c.onkeydown = e => {
+  if (e.key === 'ArrowLeft') aim = Math.max(-Math.PI + .15, aim - .06);
+  if (e.key === 'ArrowRight') aim = Math.min(-.15, aim + .06);
+  if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); shoot(); }
+};
+document.getElementById('letter').onclick = () => {
+  paper.classList.remove('open');
+  scene = 'flower'; born = performance.now();
+  hint.textContent = 'Happy new year sayang ♥';
+};
+
+// ---------- animation ----------
+let last = 0;
+function frame(t) {
+  const dt = Math.min(t - last, 40); last = t;
+  cells = new Map();
+  g.clearRect(0, 0, W, H);
+  g.font = 'bold 8px monospace'; g.textBaseline = 'top';
+  g.fillStyle = '#fff';
+  for (const [x, y, ph] of stars) {
+    g.globalAlpha = .35 + .35 * Math.sin(t * .002 + ph);
+    g.fillText(ph > 5.6 ? '+' : '·', x, y);
+  }
+  g.globalAlpha = 1;
+
+  if (scene === 'aim') {
+    drawEnvelope(); drawBow();
+    if (arrow) {
+      arrow.x += Math.cos(arrow.a) * dt * .8;
+      arrow.y += Math.sin(arrow.a) * dt * .8;
+      drawArrow(arrow.x, arrow.y, arrow.a);
+      if (Math.abs(arrow.x - target.x) < target.w / 2 && Math.abs(arrow.y - target.y) < target.h / 2) {
+        arrow = null; scene = 'letter'; paper.classList.add('open');
+        hint.textContent = '';
+        document.getElementById('letter').focus();
+      } else if (arrow.y < -20 || arrow.x < -20 || arrow.x > W + 20) {
+        arrow = null; hint.textContent = 'So close! Try again';
+      }
+    }
+  }
+  if (scene === 'flower') drawFlower(t);
+
+  for (const [k, [, color, ch]] of cells) {
+    g.fillStyle = color;
+    g.fillText(ch, (k % cols) * CW, Math.floor(k / cols) * CH);
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
